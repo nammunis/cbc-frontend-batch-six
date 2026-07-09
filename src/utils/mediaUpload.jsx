@@ -1,42 +1,80 @@
-const url = "https://sjeroqdotopxutoiksok.supabase.co"
-
-const key = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNqZXJvcWRvdG9weHV0b2lrc29rIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTE2Mzk3NDYsImV4cCI6MjA2NzIxNTc0Nn0.Y31DWassEONCt4L8u61wQl5jqyIfHjq9Qow3su7qSzU"
-
 import { createClient } from "@supabase/supabase-js";
 
-const supabase = createClient(url,key)
+const url = import.meta.env.VITE_SUPABASE_URL;
+const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
-export default function uploadFile(file){
-    const promise  = new Promise(
+let supabase = null;
 
-        (resolve, reject)=>{
+function normalizeSupabaseUrl(inputUrl) {
+    if (!inputUrl) {
+        return "";
+    }
 
-            if(file == null){
-                reject("Please select a file to upload");
-                return;
-            }
+    const trimmed = String(inputUrl).trim();
+    if (!trimmed) {
+        return "";
+    }
 
-            const timeStamp = new Date().getTime();
-            const fileName = timeStamp+"-"+file.name
+    if (/^https?:\/\//i.test(trimmed)) {
+        return trimmed;
+    }
 
-            supabase.storage.from("images").upload(fileName,file,{
-                cacheControl: "3600",
-                upsert: false
-            }).then(
-                ()=>{
-                    const publicUrl = supabase.storage.from("images").getPublicUrl(fileName).data.publicUrl;
-                    resolve(publicUrl)
-                }
-            ).catch(
-                ()=>{
-                    reject("Failed to upload file");
-                }
-            )
-            
+    return `https://${trimmed}`;
+}
 
+const normalizedUrl = normalizeSupabaseUrl(url);
+
+if (normalizedUrl && key) {
+    supabase = createClient(normalizedUrl, key);
+}
+
+export default async function uploadFile(file) {
+    if (file == null) {
+        throw new Error("Please select a file to upload");
+    }
+
+    if (!normalizedUrl || !key || !supabase) {
+        throw new Error("Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in frontend .env");
+    }
+
+    try {
+        new URL(normalizedUrl);
+    } catch (_error) {
+        throw new Error("Invalid Supabase URL. Check VITE_SUPABASE_URL in frontend .env");
+    }
+
+    const timeStamp = new Date().getTime();
+    const fileName = timeStamp + "-" + file.name;
+
+    try {
+        const { error } = await supabase.storage.from("images").upload(fileName, file, {
+            cacheControl: "3600",
+            upsert: false
+        });
+
+        if (error) {
+            throw new Error(error.message || "Failed to upload file");
         }
 
-    )
-    return promise;
+        const { data } = supabase.storage.from("images").getPublicUrl(fileName);
+
+        if (!data?.publicUrl) {
+            throw new Error("File uploaded but could not generate public URL");
+        }
+
+        return data.publicUrl;
+    } catch (error) {
+        const message = String(error?.message || "");
+        const isNetworkIssue =
+            message.toLowerCase().includes("failed to fetch") ||
+            message.toLowerCase().includes("network") ||
+            message.toLowerCase().includes("name_not_resolved");
+
+        if (isNetworkIssue) {
+            throw new Error("Cannot connect to Supabase storage. Check VITE_SUPABASE_URL (project URL), internet, and DNS.");
+        }
+
+        throw error;
+    }
 }
 
